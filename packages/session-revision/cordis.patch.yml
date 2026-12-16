@@ -1,0 +1,13 @@
+- id: agent
+  disabled: true
+- id: session-persistence-jsonl
+  disabled: true
+- id: session-projection-cache
+  disabled: true
+- insert:
+    - id: session-revision-persistence
+      name: '@local/dsh-session-revision/persistence'
+      config:
+        root: !!js dshPath('data', 'session-revision')
+    - id: session-revision
+      name: '@local/dsh-session-revision'
