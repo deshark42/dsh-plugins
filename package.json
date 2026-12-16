@@ -1,6 +1,11 @@
 {
+  "name": "dsh-plugins",
+  "private": true,
   "type": "module",
+  "packageManager": "pnpm@11.28.5",
+  "engines": { "node": "^24.22.3 || >=26.13.1" },
   "scripts": {
+    "test": "node --import ./tests/runtime.js --test",
     "verify": "npm run verify-agent-note-classification && npm run verify-agent-note-format && npm run verify-archived-agent-notes",
     "verify-agent-note-classification": "node scripts/verify-agent-note-classification.ts",
     "verify-agent-note-format": "node scripts/verify-agent-note-format.ts",
