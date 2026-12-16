@@ -1,0 +1,29 @@
+{
+  "name": "@local/dsh-swipe",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Edit old prompts and switch or reroll the latest assistant turn in dsh.",
+  "type": "module",
+  "engines": { "dsh": "^0.3.0-rc.2" },
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./cordis.patch.yml": "./cordis.patch.yml",
+    "./package.json": "./package.json"
+  },
+  "files": ["*.js", "cordis.patch.yml"],
+  "peerDependencies": {
+    "@deepseek-ai/dsh-llm": "*",
+    "@deepseek-ai/dsh-typert-protocol": "*",
+    "@local/dsh-session-revision": "^0.1.0"
+  },
+  "peerDependenciesMeta": {
+    "@deepseek-ai/dsh-llm": { "optional": true },
+    "@deepseek-ai/dsh-typert-protocol": { "optional": true },
+    "@local/dsh-session-revision": { "optional": true }
+  },
+  "dsh": {
+    "bundle": { "patch": "./cordis.patch.yml" },
+    "client": { "platform": "web" }
+  }
+}

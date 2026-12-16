@@ -1,0 +1,3 @@
+- insert:
+    - id: swipe
+      name: '@local/dsh-swipe'
