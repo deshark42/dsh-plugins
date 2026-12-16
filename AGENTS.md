@@ -1,29 +1,12 @@
 # AGENTS.md
 
-Agent Notes are agent-written RFCs that record the rationale and the rejected alternatives behind a durable decision. The contract for this repository is [.agents/notes/README.md](.agents/notes/README.md); work under `.agents/notes/` also follows [.agents/notes/AGENTS.md](.agents/notes/AGENTS.md).
+两个插件通过 Cordis 扩展 dsh。通用插件应能独立于具体业务预设安装和运行。
 
-## Repository layout
+- `packages/session-revision/` 负责 SQLite 持久化、同 ID 恢复和 Web 历史同步。外部状态通过 `participants.js` 接入。涉及 dsh 客户端内部接口的适配集中在 `client.js`。
+- `packages/swipe/` 负责历史编辑、整轮重新生成和候选切换。切换已有候选时不得重跑模型或工具，后续请求只能看到选中的历史。
 
-```
-.agents/     Agent workflows/notes
-scripts/     gates
-```
+## 按改动选择检查
 
-## Commands
-
-```sh
-npm run verify   # all Agent Note gates: path/class, header/sections, sealed archive
-```
-
-The gates execute TypeScript directly, so Node 22.18 or newer is required. `package.json` owns the script inventory.
-
-## Run relevant checks locally
-
-Before pushing, follow [pre-push-checks](.agents/skills/pre-push-checks/SKILL.md); report only the commands run.
-
-- Match evidence to the surface: `npm run verify` for changes under `.agents/notes/` or `scripts/`, the [archive workflow](.agents/skills/archive-agent-notes/SKILL.md) for archiving, and no gate for instruction or metadata changes.
-- Never default to the full suite or repeat a passing check for commit or push. CI, once configured, owns exhaustive coverage.
-
-## Conventions
-
-- **Create Agent Notes only for durable decision rationale;** mechanical/local edits are exempt, including local UI changes ([scope](.agents/notes/README.md#when-to-write-one)). Archived notes are frozen: never edit or treat them as current authority ([archive policy](.agents/notes/README.md#archiving-and-deletion)).
+- `pnpm test` 运行持久化测试。默认使用已构建的 `~/deepseek-harness`，可用 `DSH_CHECKOUT` 指定其他路径。
+- 改动 Web 交互或历史同步时，使用隔离的 `DSH_HOME` 在浏览器中检查相关操作和刷新后的会话状态。
+- 只为长期决策编写 [Agent Notes](.agents/notes/README.md)。改动笔记或验证脚本后运行 `npm run verify`。归档和推送前分别参照[归档流程](.agents/skills/archive-agent-notes/SKILL.md)和[检查指南](.agents/skills/pre-push-checks/SKILL.md)。
