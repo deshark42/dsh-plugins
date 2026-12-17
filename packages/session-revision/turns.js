@@ -1,6 +1,33 @@
 import { capture, release } from './participants.js'
 
-export function observeTurns(ctx, journal, participants) {
+// Human messages are always replayable. Other plugins may opt in with
+// registerPromptSource so their own injected messages become turns too.
+export class PromptSources {
+  entries = new Set()
+
+  register(ctx, kind) {
+    if (typeof kind !== 'string' || kind.length === 0) throw new Error('提示来源必须是非空字符串。')
+    const entry = { kind }
+    return ctx.effect(() => {
+      this.entries.add(entry)
+      return () => { this.entries.delete(entry) }
+    }, `sessionRevision.registerPromptSource(${kind})`)
+  }
+
+  human(kind) {
+    return kind === 'user' || kind === 'retry'
+  }
+
+  includes(kind) {
+    if (this.human(kind)) return true
+    for (const entry of this.entries) {
+      if (entry.kind === kind) return true
+    }
+    return false
+  }
+}
+
+export function observeTurns(ctx, journal, participants, sources) {
   const turns = new WeakMap()
   const previous = new WeakMap()
   const settling = new Map()
@@ -21,8 +48,11 @@ export function observeTurns(ctx, journal, participants) {
     if (event.type === 'step/start' && turn.after) {
       turn.superseded = turn.after
       turn.after = undefined
-    } else if (event.type === 'user/message' && event.surfaceOp === 'append' && ['user', 'retry'].includes(event.data.source.kind)) {
-      turn.prompts.push({ id: event.data.id, seq: event.seq })
+    } else if (event.type === 'user/message' && event.surfaceOp === 'append') {
+      const kind = event.data.source?.kind
+      if (sources.includes(kind)) {
+        turn.prompts.push({ id: event.data.id, seq: event.seq, kind, human: sources.human(kind) })
+      }
     } else if (event.type === 'assistant/message' && event.surfaceOp === 'append' && !event.data.interrupted) {
       turn.reply = event.data.message.id
     } else if (event.type === 'turn/end') {

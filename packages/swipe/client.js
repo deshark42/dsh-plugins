@@ -1,5 +1,6 @@
 /**
- * Browser half: edit any prompt and manage the latest turn's candidates.
+ * Browser half: edit human prompts and manage candidates of the latest turn,
+ * or of the latest human reply when later background turns exist.
  * Registered as an external client module; no build step.
  */
 
@@ -40,6 +41,10 @@ window.__ModuleLoader__.load({
       'action.previous': '上一个候选',
       'action.next': '下一个候选',
       'action.candidates': '候选 {index}/{count}',
+      'action.confirm.title': '确认操作',
+      'action.confirm.discard': '这条回复之后的对话将被移除。已接入的工作区会回到该轮的状态，工具可能再次执行。',
+      'action.confirm.cancel': '取消',
+      'action.confirm.proceed': '继续',
       'edit.title': '编辑消息',
       'edit.label': '消息内容',
       'edit.close': '关闭',
@@ -58,6 +63,10 @@ window.__ModuleLoader__.load({
       'action.previous': 'Previous candidate',
       'action.next': 'Next candidate',
       'action.candidates': 'Candidate {index}/{count}',
+      'action.confirm.title': 'Confirm action',
+      'action.confirm.discard': 'Later turns will be discarded. Connected workspaces return to that turn and tools may run again.',
+      'action.confirm.cancel': 'Cancel',
+      'action.confirm.proceed': 'Continue',
       'edit.title': 'Edit message',
       'edit.label': 'Message text',
       'edit.close': 'Close',
@@ -74,10 +83,12 @@ window.__ModuleLoader__.load({
     const INITIAL = {
       loaded: false,
       revision: 0,
+      end: 0,
       index: 0,
       count: 0,
       assistantId: null,
       userId: null,
+      human: null,
       busy: false,
       pending: false,
       error: null,
@@ -86,6 +97,16 @@ window.__ModuleLoader__.load({
 
     function failure(error) {
       return error instanceof Error && error.message ? error.message : '操作失败，请重试。'
+    }
+
+    function position(value) {
+      if (value === null || typeof value !== 'object' || Array.isArray(value)) return null
+      return Object.freeze({
+        assistantId: value.assistantId ?? null,
+        userId: value.userId ?? null,
+        index: Number.isSafeInteger(value.index) ? value.index : 0,
+        count: Number.isSafeInteger(value.count) ? value.count : 0,
+      })
     }
 
     class SwipeSession {
@@ -217,6 +238,7 @@ window.__ModuleLoader__.load({
           count: Number.isSafeInteger(value.count) ? value.count : 0,
           assistantId: value.assistantId ?? null,
           userId: value.userId ?? null,
+          human: position(value.human),
           busy: value.busy === true,
         })
       }
@@ -265,17 +287,16 @@ window.__ModuleLoader__.load({
           if (this.inflight !== null) await this.inflight
           if (ticket !== this.ticket) return false
           if (this.state.busy) throw new Error(BUSY)
-          if (action !== 'edit' && this.state.assistantId !== detail.messageId) throw new Error(STALE)
+          if (action !== 'edit' && detail.messageId !== this.state.assistantId
+            && detail.messageId !== this.state.human?.assistantId) throw new Error(STALE)
           const request = {
             sessionId: this.sessionId,
             action,
             messageId: detail.messageId,
             revision: action === 'edit' ? detail.revision : this.state.revision,
+            end: action === 'edit' ? detail.end : detail.end ?? this.state.end,
           }
-          if (action === 'edit') {
-            request.text = detail.text
-            request.end = detail.end
-          }
+          if (action === 'edit') request.text = detail.text
           if (action === 'select') request.index = detail.index
           const selected = await this.call(request)
           if (ticket !== this.ticket) return false
@@ -302,20 +323,33 @@ window.__ModuleLoader__.load({
       }
     }
 
-    function promptText(ctx, sessionId, messageId) {
+    function userNode(ctx, sessionId, messageId) {
       try {
         const binding = ctx.sessions.binding(sessionId)
-        if (binding === undefined) return ''
+        if (binding === undefined) return undefined
         const snapshot = ctx.uiConversation.binding(binding).target('chat').getSnapshot()
-        const node = snapshot?.legacy?.nodes?.find(item => item.kind === 'user' && item.messageId === messageId)
-        if (node === undefined) return ''
-        return node.content
-          .filter(block => block?.type === 'text' && typeof block.text === 'string')
-          .map(block => block.text)
-          .join('')
+        // A steering message renders under its own kind but is still the prompt
+        // the session recorded, so match every content-bearing node by identity.
+        return snapshot?.legacy?.nodes?.find(item => item.messageId === messageId && Array.isArray(item.content))
       } catch {
-        return ''
+        return undefined
       }
+    }
+
+    function promptText(node) {
+      if (node === undefined) return ''
+      return node.content
+        .filter(block => block?.type === 'text' && typeof block.text === 'string')
+        .map(block => block.text)
+        .join('')
+    }
+
+    // Editing only ever rewrites a person's own prompt. Background prompts are
+    // replayable turns but stay untouched, matching the API's rejection.
+    function humanPrompt(node) {
+      if (node === undefined) return false
+      const kind = node.source?.kind
+      return kind === undefined || kind === 'user' || kind === 'retry'
     }
 
     function IconButton({ label, disabled, onClick, children }) {
@@ -333,10 +367,11 @@ window.__ModuleLoader__.load({
       return h('span', { className: 'dsh-swipe-failure', role: 'status' }, state.error)
     }
 
-    function UserActions({ messageId, t, useSwipe, controller, promptOf }) {
+    function UserActions({ messageId, t, useSwipe, controller, promptOf, humanOf }) {
       const state = useSwipe(snapshot => snapshot)
       const [draft, setDraft] = useState(null)
       const [confirm, setConfirm] = useState(false)
+      if (!humanOf(messageId)) return null
       const busy = !state.loaded || state.pending || state.busy
       const close = () => {
         if (!state.pending) setDraft(null)
@@ -390,16 +425,29 @@ window.__ModuleLoader__.load({
 
     function AssistantActions({ messageId, t, useSwipe, controller }) {
       const state = useSwipe(snapshot => snapshot)
+      const [confirm, setConfirm] = useState(null)
 
       useEffect(() => {
         void controller.refresh()
       }, [controller, messageId])
 
-      if (!state.loaded || state.assistantId !== messageId) return null
+      if (!state.loaded) return null
+      // Controls belong to the latest completed turn when it is shown, and
+      // always to the latest human reply so a later background turn cannot
+      // take them away from the reader.
+      const latest = state.assistantId === messageId
+      const early = !latest && state.human?.assistantId === messageId ? state.human : null
+      if (!latest && early === null) return null
+      const target = latest ? state : early
+      const discards = early !== null
       const busy = state.pending || state.busy
-      const previous = state.index > 0
-      const next = state.index + 1 < state.count
-      const count = state.count > 0 ? `${state.index + 1}/${state.count}` : ''
+      const previous = target.index > 0
+      const next = target.index >= 0 && target.index + 1 < target.count
+      const count = target.count > 0 ? `${target.index + 1}/${target.count}` : ''
+      const run = (action, detail) => {
+        if (discards) setConfirm({ action, detail, end: state.end })
+        else void controller.mutate(action, detail)
+      }
 
       return h('span', {
         className: 'dsh-swipe',
@@ -410,26 +458,44 @@ window.__ModuleLoader__.load({
           key: 'previous',
           label: t('action.previous'),
           disabled: busy || !previous,
-          onClick: () => { void controller.mutate('select', { messageId, index: state.index - 1 }) },
+          onClick: () => run('select', { messageId, index: target.index - 1 }),
         }, h(IconChevronLeftOutlineRegular)),
         h('span', {
           key: 'count',
           className: 'dsh-swipe-count',
-          'aria-label': t('action.candidates', { index: state.index + 1, count: state.count }),
+          'aria-label': t('action.candidates', { index: target.index + 1, count: target.count }),
         }, count),
         h(IconButton, {
           key: 'next',
           label: t('action.next'),
           disabled: busy || !next,
-          onClick: () => { void controller.mutate('select', { messageId, index: state.index + 1 }) },
+          onClick: () => run('select', { messageId, index: target.index + 1 }),
         }, h(IconChevronRightOutlineRegular)),
         h(IconButton, {
           key: 'reroll',
           label: t('action.reroll'),
           disabled: busy,
-          onClick: () => { void controller.mutate('reroll', { messageId }) },
+          onClick: () => run('reroll', { messageId }),
         }, h(IconRefreshOutlineRegular)),
         h(ErrorLine, { key: 'error', state, messageId }),
+        confirm && h(Modal, {
+          key: 'confirm', open: true, onClose: () => setConfirm(null),
+          closeLabel: t('action.confirm.cancel'), title: t('action.confirm.title'), tone: 'warning',
+          description: t('action.confirm.discard'),
+          footer: [
+            h(Button, {
+              key: 'cancel', disabled: state.pending, onClick: () => setConfirm(null),
+            }, t('action.confirm.cancel')),
+            h(Button, {
+              key: 'go', variant: 'primary', disabled: state.pending,
+              onClick: async () => {
+                const pending = confirm
+                setConfirm(null)
+                await controller.mutate(pending.action, { ...pending.detail, end: pending.end })
+              },
+            }, t('action.confirm.proceed')),
+          ],
+        }),
       ])
     }
 
@@ -481,7 +547,8 @@ window.__ModuleLoader__.load({
             return {
               hooks: { swipe: controller },
               controller,
-              promptOf: (messageId) => promptText(ctx, sessionId, messageId),
+              promptOf: (messageId) => promptText(userNode(ctx, sessionId, messageId)),
+              humanOf: (messageId) => humanPrompt(userNode(ctx, sessionId, messageId)),
             }
           },
         }, UserActions))

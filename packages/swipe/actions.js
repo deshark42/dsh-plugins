@@ -29,6 +29,17 @@ async function replay(session, prompts, edit) {
   return messages
 }
 
+function summary(turn, candidates) {
+  if (!turn) return { kind: null, userId: null, assistantId: null, index: -1, count: 0 }
+  return {
+    kind: turn.prompts[0]?.kind ?? null,
+    userId: turn.prompts[0]?.id ?? null,
+    assistantId: turn.reply ?? null,
+    index: candidates.findIndex(item => item.id === turn.id),
+    count: candidates.length,
+  }
+}
+
 export async function swipe(ctx, request) {
   const { action, sessionId, messageId, revision, index, text } = request
   if (typeof sessionId !== 'string' || !sessionId || !['status', 'edit', 'reroll', 'select'].includes(action)) {
@@ -43,31 +54,44 @@ export async function swipe(ctx, request) {
   const { agent } = result
   const revisions = ctx.sessionRevision
   const view = await revisions.inspect(agent, action === 'edit' ? messageId : undefined)
-  const { turn, candidates } = view
   if (action === 'status') {
     return {
       revision: view.revision, end: view.end, busy: view.busy,
-      userId: turn?.prompts[0]?.id ?? null, assistantId: turn?.reply ?? null,
-      index: candidates.findIndex(item => item.id === turn.id), count: candidates.length,
+      ...summary(view.turn, view.candidates),
+      human: view.human ? summary(view.human, view.humanCandidates) : null,
     }
   }
   if (view.busy) throw new Error('请等本轮回复结束再操作。')
-  if (revision !== view.revision || !turn?.prompts.length || (action !== 'edit' && messageId !== turn.reply)) {
-    throw new Error('这条消息已不在当前位置，请刷新后重试。')
+  if (revision !== view.revision) throw new Error('这条消息已不在当前位置，请刷新后重试。')
+  if (action === 'edit') {
+    const turn = view.promptTurn
+    const prompt = turn?.prompts.find(item => item.id === messageId)
+    if (!prompt) throw new Error('这条消息已不在当前位置，请刷新后重试。')
+    // Registered background prompts are replayed, never rewritten by the user.
+    if (prompt.human === false) throw new Error('只能编辑自己发送的消息。')
+    if (request.end !== view.end) throw new Error('编辑期间会话已更新，请重新打开这条消息。')
+    const messages = await replay(agent.session, turn.prompts, request)
+    const selected = await revisions.restore(agent, view, { turnId: turn.id, side: 'before', messages })
+    return { revision: selected.revision }
   }
-  if (action === 'edit' && request.end !== view.end) {
-    throw new Error('编辑期间会话已更新，请重新打开这条消息。')
-  }
+  const latest = messageId === view.turn?.reply
+  const target = latest ? view.turn : view.human?.reply === messageId ? view.human : undefined
+  // Turns whose prompts came from an unknown source have nothing to replay.
+  if (!target?.prompts.length) throw new Error('这条消息已不在当前位置，请刷新后重试。')
+  const candidates = latest ? view.candidates : view.humanCandidates
+  // Acting on an earlier reply discards the turns after it. The client confirms
+  // first; the expected end makes that cut exact instead of silent.
+  if (!latest && request.end !== view.end) throw new Error('后续对话已更新，请刷新后重试。')
   if (action === 'select') {
     const candidate = Number.isSafeInteger(index) && candidates[index]
     if (!candidate) throw new Error('找不到这条候选回复。')
-    if (candidate.id === turn.id) return { revision }
+    if (candidate.id === target.id) return { revision }
     const selected = await revisions.restore(agent, view, { turnId: candidate.id, side: 'after' })
     return { revision: selected.revision }
   }
-  const messages = await replay(agent.session, turn.prompts, action === 'edit' ? request : undefined)
+  const messages = await replay(agent.session, target.prompts)
   const selected = await revisions.restore(agent, view, {
-    turnId: turn.id, side: 'before', messages, family: action === 'reroll' ? turn.family : undefined,
+    turnId: target.id, side: 'before', messages, family: target.family,
   })
   return { revision: selected.revision }
 }

@@ -61,8 +61,9 @@ export async function capture(bindings) {
   }
 }
 
+// A participant that only snapshots a plain value has nothing to release.
 export async function release(bindings, states) {
-  for (const { name, key, value } of states) await bindings.get(name).participant.release(key, value)
+  for (const { name, key, value } of states) await bindings.get(name).participant.release?.(key, value)
 }
 
 export function transitions(bindings, from, to) {

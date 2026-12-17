@@ -1,7 +1,7 @@
 import { AgentRegistry, installModelSelection } from '@deepseek-ai/dsh-agent'
 import { Journal } from './journal.js'
 import { Participants, transitions, undo } from './participants.js'
-import { observeTurns } from './turns.js'
+import { PromptSources, observeTurns } from './turns.js'
 
 function busy(agent) {
   return agent.status !== 'idle' || agent.inbox.nextTurn.length > 0 || agent.inbox.nextStep.length > 0
@@ -15,20 +15,35 @@ class SessionRevision {
     this.store = ctx.sessionPersistence
     this.journal = new Journal(this.store)
     this.participants = new Participants(this.journal)
-    this.settling = observeTurns(ctx, this.journal, this.participants)
+    this.sources = new PromptSources()
+    this.settling = observeTurns(ctx, this.journal, this.participants, this.sources)
   }
 
   register(ctx, name, participant) {
     return this.participants.register(ctx, name, participant)
   }
 
+  // Opt in to replaying a message source. Registered messages are recorded as
+  // prompts of their turn, so the turn can be restored and rerolled without
+  // rewriting the original source. The registration ends with its owner.
+  registerPromptSource(ctx, kind) {
+    return this.sources.register(ctx, kind)
+  }
+
   async inspect(agent, prompt) {
     const id = agent.id
     await this.settling.get(id)
-    const turn = this.journal.current(id, prompt)
+    const turn = this.journal.current(id)
+    // The latest turn is already the latest human reply unless a later
+    // registered prompt source took it over.
+    const human = turn?.reply && turn.prompts.some(prompt => prompt.human !== false)
+      ? turn : this.journal.human(id)
     return {
       ...this.store.checkpoint(id), turn,
       candidates: this.journal.candidates(id, turn),
+      human,
+      humanCandidates: this.journal.candidates(id, human),
+      promptTurn: prompt === undefined ? undefined : this.journal.current(id, prompt),
       busy: this.switching.has(id) || busy(agent),
     }
   }
