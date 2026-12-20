@@ -4,6 +4,7 @@
   "private": true,
   "description": "Versioned dsh sessions with same-ID restoration and scoped state participants.",
   "type": "module",
+  "license": "LicenseRef-MITNC-1.0",
   "engines": { "dsh": "^0.3.0-rc.2" },
   "exports": {
     ".": "./index.js",

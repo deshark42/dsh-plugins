@@ -4,6 +4,7 @@
   "private": true,
   "description": "Edit old prompts and switch or reroll the latest assistant turn in dsh.",
   "type": "module",
+  "license": "LicenseRef-MITNC-1.0",
   "engines": { "dsh": "^0.3.0-rc.2" },
   "exports": {
     ".": "./index.js",

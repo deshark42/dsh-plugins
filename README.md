@@ -1,5 +1,7 @@
 # dsh-plugins
 
+[![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-red.svg)](LICENSE)
+
 为 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) 提供两个会话插件，已在 dsh `0.3.0-rc.2` 上验证。
 
 - **Session Revision** 在同一会话 ID 下保存和恢复不同版本的对话。其他插件可以注册需要同步恢复的状态，也可以登记提示来源，使这些来源注入的消息随整轮对话一起保存并可重放。
@@ -16,3 +18,7 @@ dsh plugin --profile web add link:./packages/session-revision link:./packages/sw
 ```
 
 重新生成会再次执行整轮对话，可能重新调用工具。切换已有候选不会请求模型或重跑工具。编辑历史消息会从当前对话中移除后续内容，已发出的网络请求等外部操作无法撤销。
+
+## 许可证
+
+本仓库采用 [MIT + NO CLAUDE License 1.0](LICENSE)（SPDX：`LicenseRef-MITNC-1.0`），授予除 Anthropic, PBC 及其关联方之外的任何人 MIT 式权利，并保留针对其的文本与数据挖掘权利。该许可证属于 source-available，并非 OSI 认可的开源许可证。
