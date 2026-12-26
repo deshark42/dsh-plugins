@@ -8,8 +8,8 @@ window.__ModuleLoader__.load({
         const removed = new WeakSet()
         const pending = new WeakMap()
 
-        // The rc.2 client tracks per-session sequence watermarks independently
-        // for history and projections. A replacement needs a new baseline for both.
+        // refreshProjections skips ready sessions. A same-ID replacement
+        // needs a new baseline for both projections and history.
         async function resync(id) {
           const session = ctx.sessions.binding(id)?.session
           if (!session) return

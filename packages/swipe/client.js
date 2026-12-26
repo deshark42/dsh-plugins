@@ -323,33 +323,17 @@ window.__ModuleLoader__.load({
       }
     }
 
-    function userNode(ctx, sessionId, messageId) {
-      try {
-        const binding = ctx.sessions.binding(sessionId)
-        if (binding === undefined) return undefined
-        const snapshot = ctx.uiConversation.binding(binding).target('chat').getSnapshot()
-        // A steering message renders under its own kind but is still the prompt
-        // the session recorded, so match every content-bearing node by identity.
-        return snapshot?.legacy?.nodes?.find(item => item.messageId === messageId && Array.isArray(item.content))
-      } catch {
-        return undefined
-      }
-    }
-
-    function promptText(node) {
-      if (node === undefined) return ''
-      return node.content
+    // Only the user node renderer mounts user-actions. Resolve the text on
+    // demand so rendering a history page never scans it once per button.
+    function promptText(ctx, sessionId, messageId) {
+      const binding = ctx.sessions.binding(sessionId)
+      if (!binding) return
+      const { nodes } = ctx.uiConversation.binding(binding).target('chat').getSnapshot()
+      const node = nodes.values().find(node => node.kind === 'user' && node.data.messageId === messageId)
+      return node?.data.content
         .filter(block => block?.type === 'text' && typeof block.text === 'string')
         .map(block => block.text)
         .join('')
-    }
-
-    // Editing only ever rewrites a person's own prompt. Background prompts are
-    // replayable turns but stay untouched, matching the API's rejection.
-    function humanPrompt(node) {
-      if (node === undefined) return false
-      const kind = node.source?.kind
-      return kind === undefined || kind === 'user' || kind === 'retry'
     }
 
     function IconButton({ label, disabled, onClick, children }) {
@@ -367,17 +351,18 @@ window.__ModuleLoader__.load({
       return h('span', { className: 'dsh-swipe-failure', role: 'status' }, state.error)
     }
 
-    function UserActions({ messageId, t, useSwipe, controller, promptOf, humanOf }) {
+    function UserActions({ messageId, t, useSwipe, controller, promptOf }) {
       const state = useSwipe(snapshot => snapshot)
       const [draft, setDraft] = useState(null)
       const [confirm, setConfirm] = useState(false)
-      if (!humanOf(messageId)) return null
       const busy = !state.loaded || state.pending || state.busy
       const close = () => {
         if (!state.pending) setDraft(null)
       }
       const start = () => {
-        setDraft({ messageId, revision: state.revision, end: state.end, text: promptOf(messageId) })
+        const text = promptOf(messageId)
+        if (text === undefined) return
+        setDraft({ messageId, revision: state.revision, end: state.end, text })
         setConfirm(false)
       }
       const save = async () => {
@@ -547,8 +532,7 @@ window.__ModuleLoader__.load({
             return {
               hooks: { swipe: controller },
               controller,
-              promptOf: (messageId) => promptText(userNode(ctx, sessionId, messageId)),
-              humanOf: (messageId) => humanPrompt(userNode(ctx, sessionId, messageId)),
+              promptOf: (messageId) => promptText(ctx, sessionId, messageId),
             }
           },
         }, UserActions))

@@ -68,7 +68,7 @@ export async function swipe(ctx, request) {
     const prompt = turn?.prompts.find(item => item.id === messageId)
     if (!prompt) throw new Error('这条消息已不在当前位置，请刷新后重试。')
     // Registered background prompts are replayed, never rewritten by the user.
-    if (prompt.human === false) throw new Error('只能编辑自己发送的消息。')
+    if (!prompt.human) throw new Error('只能编辑自己发送的消息。')
     if (request.end !== view.end) throw new Error('编辑期间会话已更新，请重新打开这条消息。')
     const messages = await replay(agent.session, turn.prompts, request)
     const selected = await revisions.restore(agent, view, { turnId: turn.id, side: 'before', messages })

@@ -27,7 +27,7 @@ export class RevisionHandle {
   #cursor
   #materialized
 
-  constructor({ id, header, inheritedEventCount, access, storage, revision, cursor, materialized, onClose }) {
+  constructor({ id, header, inheritedEventCount, access, storage, revision, cursor, materialized, onClose, onFlushed }) {
     this.id = id
     this.header = header
     this.inheritedEventCount = inheritedEventCount
@@ -37,6 +37,7 @@ export class RevisionHandle {
     this.#materialized = materialized
     this.storage = storage
     this.onClose = onClose
+    this.onFlushed = onFlushed
   }
 
   #check(operation) {
@@ -45,12 +46,15 @@ export class RevisionHandle {
     if (this.#fault !== undefined) throw this.#fault
   }
 
-  /** Persist one live event synchronously so later listeners already observe it. */
+  /**
+   * Persist one live event synchronously so later listeners already observe it.
+   * Live events reach derived indexes through the live observer, so they are not announced here.
+   */
   receive(event) {
-    this.#append([event])
+    this.#append([event], true)
   }
 
-  #append(events) {
+  #append(events, live) {
     this.#check('append')
     const batch = materializeAppendBatch(events)
     if (batch.length === 0) return
@@ -62,11 +66,13 @@ export class RevisionHandle {
       this.#fault ??= error
       throw error
     }
+    // A caller-owned batch is a non-live durable change that no live observer saw.
+    if (!live) this.onFlushed(this.id)
   }
 
   async read(offset = 0, length, options = {}) {
-    options.signal?.throwIfAborted()
     this.#check('read')
+    options.signal?.throwIfAborted()
     safeCount(offset, 'read offset')
     if (length !== undefined) safeCount(length, 'read length')
     const revision = this.storage.revision(this.revision)
@@ -82,19 +88,24 @@ export class RevisionHandle {
       }
       assertContiguous(this.id, events, offsetValue)
     }
-    return { events: validateStoredEvents(this.header, events, this.storage.location), eventState: 'shared-frozen' }
+    // Each read decodes its own rows, so the caller owns the returned values and no cache shares them.
+    return { events: validateStoredEvents(this.header, events, this.storage.location), eventState: 'detached' }
   }
 
   async append(events, options = {}) {
+    this.#check('append')
     options.signal?.throwIfAborted()
-    this.#append(events)
+    this.#append(events, false)
   }
 
   async flush(options = {}) {
-    options.signal?.throwIfAborted()
     this.#check('flush')
+    options.signal?.throwIfAborted()
+    const materialized = this.#materialized
     this.storage.materialize(this.id)
     this.#materialized = true
+    // Materialization is the point a stored session first becomes visible to other processes and listings.
+    if (!materialized) this.onFlushed(this.id)
   }
 
   async close() {

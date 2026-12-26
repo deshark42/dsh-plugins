@@ -24,18 +24,14 @@ export class Journal {
     this.latest = db.prepare(`${active} ORDER BY t.finish DESC LIMIT 1`)
     this.byPrompt = db.prepare(`${active} WHERE EXISTS
       (SELECT 1 FROM json_each(t.prompts) WHERE json_extract(value,'$.id')=?) ORDER BY t.finish DESC LIMIT 1`)
-    // A turn answers a human when any of its recorded prompts is human. Rows
-    // written before prompt sources existed carry no flag; those were all
-    // human. Only a turn made purely of registered background prompts may be
-    // looked past, so an unrecorded turn or a later human one never moves the
-    // fallback beyond the latest human message.
+    // Only skip turns made entirely of registered background prompts.
     this.latestHuman = db.prepare(`${active} AND t.reply IS NOT NULL
-      AND EXISTS (SELECT 1 FROM json_each(t.prompts) WHERE json_extract(value,'$.human') IS NOT 0)
+      AND EXISTS (SELECT 1 FROM json_each(t.prompts) WHERE json_extract(value,'$.human') = 1)
       AND NOT EXISTS (SELECT 1 FROM json_each(?) AS n
         JOIN revision_turns AS u ON u.session=? AND u.revision=json_extract(n.value,'$.revision')
         AND u.finish<=json_extract(n.value,'$.end')
         WHERE u.finish>t.finish AND (json_array_length(u.prompts)=0
-          OR EXISTS (SELECT 1 FROM json_each(u.prompts) WHERE json_extract(value,'$.human') IS NOT 0)))
+          OR EXISTS (SELECT 1 FROM json_each(u.prompts) WHERE json_extract(value,'$.human') = 1)))
       ORDER BY t.finish DESC LIMIT 1`)
     this.siblings = db.prepare(`SELECT id, revision, finish, reply FROM revision_turns
       WHERE session=? AND family=? AND reply IS NOT NULL ORDER BY id`)

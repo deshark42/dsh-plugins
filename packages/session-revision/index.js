@@ -36,7 +36,7 @@ class SessionRevision {
     const turn = this.journal.current(id)
     // The latest turn is already the latest human reply unless a later
     // registered prompt source took it over.
-    const human = turn?.reply && turn.prompts.some(prompt => prompt.human !== false)
+    const human = turn?.reply && turn.prompts.some(prompt => prompt.human)
       ? turn : this.journal.human(id)
     return {
       ...this.store.checkpoint(id), turn,
@@ -50,7 +50,7 @@ class SessionRevision {
 
   // On cold startup a partially applied workspace switch belongs to the old
   // revision. A selected revision instead needs its deferred input delivered.
-  async recover(agent, restarting) {
+  async prepareRecovery(agent) {
     const id = agent.id
     const plan = this.journal.pending(id)
     if (!plan) return
@@ -63,7 +63,7 @@ class SessionRevision {
       }
       return
     }
-    if (!restarting && plan.transitions.length) {
+    if (!this.switching.has(id) && plan.transitions.length) {
       const lease = this.participants.acquire(agent)
       try {
         for (const { name, key, to } of plan.transitions) {
@@ -75,13 +75,34 @@ class SessionRevision {
         lease.release()
       }
     }
-    agent.inbox.clear()
-    if (plan.messages.length) {
-      if (plan.family) this.journal.link.run(id, plan.messages[0].id, plan.family)
-      for (let i = 0; i < plan.messages.length - 1; i++) agent.inject(plan.messages[i])
-      agent.followup(plan.messages.at(-1))
+    // Only discard input inherited from the cut. Publication listeners can add new work.
+    const { nextStep, nextTurn } = agent.inbox
+    return () => agent.runMaintenance(async signal => {
+      for (const message of nextStep) agent.inbox.remove(message.id)
+      for (const message of nextTurn) agent.inbox.remove(message.id)
+      const { messages, family } = plan
+      if (messages.length) {
+        if (family) this.journal.link.run(id, messages[0].id, family)
+        for (let i = 0; i < messages.length - 1; i++) agent.inject(messages[i])
+        agent.inbox.prepend('next-turn', messages.at(-1))
+      }
+      await agent.ctx.sessions.flush(agent.session)
+      signal.throwIfAborted()
+      this.journal.clear.run(id)
+      if (messages.length) agent.wake()
+    })
+  }
+
+  async refreshSearch(id) {
+    const search = this.registry.ctx.get('sessionSearch')
+    if (!search?.capabilities().enabled) return
+    // A session-scoped read reconciles the stored revision before live events
+    // can reuse this ID's previous indexing cursor. Only the title needs scanning.
+    try {
+      await search.searchSession({ sessionId: id, query: id, fields: ['title'], limit: 1 })
+    } catch (error) {
+      this.registry.ctx.logger.warn(`无法刷新会话 ${id} 的搜索索引：${error}`)
     }
-    this.journal.clear.run(id)
   }
 
   async restore(agent, expected, { turnId, side, messages = [], family }) {
@@ -148,7 +169,7 @@ class SessionRevision {
         await restart()
         throw error
       }
-      // followup() in unpublished setup may start the replacement turn before resume resolves.
+      await this.refreshSearch(id)
       lease.release()
       await restart()
       return store.checkpoint(id)
@@ -178,7 +199,7 @@ export default class RevisableAgents extends AgentRegistry {
     return handle
   }
 
-  async create(options) {
+  async create(options = {}) {
     return this.remember(await super.create(options), options)
   }
 
@@ -187,25 +208,33 @@ export default class RevisableAgents extends AgentRegistry {
     return this.open(options)
   }
 
-  recoverySetup(setup) {
-    return async (ctx, agent) => {
-      const commit = await setup?.(ctx, agent)
-      await this.revisions.recover(agent, this.revisions.switching.has(agent.id))
+  async open(options, data) {
+    let deliver
+    const setup = async (ctx, agent) => {
+      const commit = await options.setup?.(ctx, agent)
+      deliver = await this.revisions.prepareRecovery(agent)
       return commit
     }
+    const handle = data === undefined
+      ? await super.resume({ ...options, setup })
+      : await super.createFromData(data, { ...options, setup })
+    this.remember(handle, options)
+    if (deliver) {
+      try {
+        await deliver()
+      } catch (error) {
+        await handle.dispose()
+        throw error
+      }
+    }
+    return handle
   }
 
-  async open(options) {
-    const handle = await super.resume({ ...options, setup: this.recoverySetup(options.setup) })
-    return this.remember(handle, options)
-  }
-
-  async createFromData(data, options) {
+  async createFromData(data, options = {}) {
     if (this.revisions.switching.has(data.header.id)) {
       await data.close()
       throw new Error('会话正在恢复。')
     }
-    const handle = await super.createFromData(data, { ...options, setup: this.recoverySetup(options.setup) })
-    return this.remember(handle, options)
+    return this.open(options, data)
   }
 }
